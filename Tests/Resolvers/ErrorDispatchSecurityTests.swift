@@ -218,10 +218,7 @@ final class ErrorDispatchSecurityTests: XCTestCase {
     )
 
     // This simulates the post-authentication path where we use requestObject directly
-    let dispatchDetails = await resolver.optionalDispatchDetails(
-      config: config,
-      requestObject: requestObject
-    )
+    let dispatchDetails = await resolver.optionalDispatchDetails(requestObject: requestObject)
 
     XCTAssertNotNil(dispatchDetails, "Post-auth request object should return dispatch details")
     XCTAssertEqual(dispatchDetails?.state, "test-state")
@@ -251,16 +248,50 @@ final class ErrorDispatchSecurityTests: XCTestCase {
       verifierInfo: nil
     )
 
-    let dispatchDetails = await resolver.optionalDispatchDetails(
-      config: config,
-      requestObject: requestObject
-    )
+    let dispatchDetails = await resolver.optionalDispatchDetails(requestObject: requestObject)
 
     guard case .directPost(let uri) = dispatchDetails?.responseMode else {
       return XCTFail("Expected direct_post response mode, got \(String(describing: dispatchDetails?.responseMode))")
     }
     XCTAssertEqual(uri.absoluteString, "https://verifier.example.com/callback")
     XCTAssertNil(dispatchDetails?.responseEncryptionSpecification)
+  }
+
+  /// With a validated encryption key the error keeps direct_post.jwt and is encrypted with that key
+  func testPostAuthRequestObject_WithJARMAndEncryption_KeepsDirectPostJWT() async throws {
+    let requestObject = UnvalidatedRequestObject(
+      responseType: "vp_token",
+      responseUri: "https://verifier.example.com/callback",
+      redirectUri: nil,
+      dcqlQuery: nil,
+      request: nil,
+      requestUri: nil,
+      requestUriMethod: nil,
+      clientMetaData: nil,
+      clientId: "https://verifier.example.com",
+      clientMetadataUri: nil,
+      clientIdScheme: nil,
+      nonce: "test-nonce",
+      scope: nil,
+      responseMode: "direct_post.jwt",
+      state: "test-state",
+      supportedAlgorithm: nil,
+      transactionData: nil,
+      verifierInfo: nil
+    )
+    let encryption = ResponseEncryptionSpecification(
+      responseEncryptionAlg: .init(.ECDH_ES),
+      responseEncryptionEnc: .init(.A128GCM),
+      clientKey: try WebKeySet(["keys": []])
+    )
+
+    let dispatchDetails = await resolver.optionalDispatchDetails(requestObject: requestObject, encryption: encryption)
+
+    guard case .directPostJWT(let uri) = dispatchDetails?.responseMode else {
+      return XCTFail("Expected direct_post.jwt response mode, got \(String(describing: dispatchDetails?.responseMode))")
+    }
+    XCTAssertEqual(uri.absoluteString, "https://verifier.example.com/callback")
+    XCTAssertEqual(dispatchDetails?.responseEncryptionSpecification, encryption)
   }
 
   // MARK: - Helper Methods
