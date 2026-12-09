@@ -228,8 +228,8 @@ final class ErrorDispatchSecurityTests: XCTestCase {
     XCTAssertEqual(dispatchDetails?.nonce, "test-nonce")
   }
 
-  /// JARM response modes should not return dispatch details (handled differently)
-  func testPostAuthRequestObject_WithJARM_ReturnsNil() async {
+  /// direct_post.jwt falls back to an unencrypted direct_post, as the verifier's keys are not validated here
+  func testPostAuthRequestObject_WithJARM_FallsBackToDirectPost() async {
     let requestObject = UnvalidatedRequestObject(
       responseType: "vp_token",
       responseUri: "https://verifier.example.com/callback",
@@ -256,8 +256,11 @@ final class ErrorDispatchSecurityTests: XCTestCase {
       requestObject: requestObject
     )
 
-    // JARM modes are handled separately, this function returns nil for them
-    XCTAssertNil(dispatchDetails, "JARM response modes should return nil from this function")
+    guard case .directPost(let uri) = dispatchDetails?.responseMode else {
+      return XCTFail("Expected direct_post response mode, got \(String(describing: dispatchDetails?.responseMode))")
+    }
+    XCTAssertEqual(uri.absoluteString, "https://verifier.example.com/callback")
+    XCTAssertNil(dispatchDetails?.responseEncryptionSpecification)
   }
 
   // MARK: - Helper Methods

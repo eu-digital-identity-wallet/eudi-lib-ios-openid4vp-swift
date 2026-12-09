@@ -426,28 +426,27 @@ internal extension AuthorizationRequestResolver {
     config: OpenId4VPConfiguration,
     requestObject: UnvalidatedRequestObject
   ) -> ErrorDispatchDetails? {
-    guard let responseMode = requestObject.validatedResponseMode else {
-      return nil
+    guard let requestedMode = requestObject.validatedResponseMode else { return nil }
+    let responseMode: ResponseMode = if case .directPostJWT(let uri) = requestedMode {
+      .directPost(responseURI: uri)
+    } else {
+      requestedMode
     }
 
-    return if !responseMode.isJarm() {
-      ErrorDispatchDetails(
-        responseMode: responseMode,
-        nonce: requestObject.nonce,
-        state: requestObject.state,
-        clientId: requestObject.clientId.flatMap { id in
-          let verifierId = VerifierId.parse(clientId: id)
-          switch verifierId {
-          case .success(let verifierId):
-            return verifierId
-          case .failure:
-            return nil
-          }
+    return ErrorDispatchDetails(
+      responseMode: responseMode,
+      nonce: requestObject.nonce,
+      state: requestObject.state,
+      clientId: requestObject.clientId.flatMap { id in
+        let verifierId = VerifierId.parse(clientId: id)
+        switch verifierId {
+        case .success(let verifierId):
+          return verifierId
+        case .failure:
+          return nil
         }
-      )
-    } else {
-      nil
-    }
+      }
+    )
   }
 
   func optionalDispatchDetails(
