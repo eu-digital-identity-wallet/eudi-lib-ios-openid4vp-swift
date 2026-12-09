@@ -144,6 +144,21 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
       )
     }
 
+    // A redirect_uri next to direct_post MUST be answered with invalid_request.
+    // The response_uri comes from the authenticated request object. No encryption specification exists
+    // for the conflicting response mode, so the error is sent unencrypted (§8.3.1).
+    if let responseURI = authorizedRequest.requestObject.conflictingDirectPostResponseUri {
+      return .invalidResolution(
+        error: ValidationError.validationError("redirect_uri must not be present when response_mode is direct_post"),
+        dispatchDetails: ErrorDispatchDetails(
+          responseMode: .directPost(responseURI: responseURI),
+          nonce: authorizedRequest.requestObject.nonce,
+          state: authorizedRequest.requestObject.state,
+          clientId: authorizedRequest.client.id
+        )
+      )
+    }
+
     guard
       let unvalidatedResponseType = authorizedRequest.requestObject.responseType,
       let responseType = ResponseType(rawValue: unvalidatedResponseType)
