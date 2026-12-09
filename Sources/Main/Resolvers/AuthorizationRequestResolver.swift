@@ -150,9 +150,10 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
     else {
       return .invalidResolution(
         error: ValidationError.missingResponseType,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
+        dispatchDetails: authenticatedDispatchDetails(
+          requestObject: authorizedRequest.requestObject,
+          clientId: authorizedRequest.client.id,
+          clientMetaData: validatedClientMetaData
         )
       )
     }
@@ -160,9 +161,10 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
     guard let nonce = authorizedRequest.requestObject.nonce else {
       return .invalidResolution(
         error: ValidationError.missingNonce,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
+        dispatchDetails: authenticatedDispatchDetails(
+          requestObject: authorizedRequest.requestObject,
+          clientId: authorizedRequest.client.id,
+          clientMetaData: validatedClientMetaData
         )
       )
     }
@@ -181,9 +183,10 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
       // Pass through typed ValidationError unchanged
       return .invalidResolution(
         error: validationError,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
+        dispatchDetails: authenticatedDispatchDetails(
+          requestObject: authorizedRequest.requestObject,
+          clientId: authorizedRequest.client.id,
+          clientMetaData: validatedClientMetaData
         )
       )
     } catch {
@@ -427,6 +430,29 @@ internal extension AuthorizationRequestResolver {
       state: validatedRequestObject.state,
       clientId: validatedRequestObject.clientId,
       responseEncryptionSpecification: clientMetaData?.responseEncryptionSpecification
+    )
+  }
+
+  /// Dispatch details for errors found after the client was authenticated and its metadata validated.
+  func authenticatedDispatchDetails(
+    requestObject: UnvalidatedRequestObject,
+    clientId: VerifierId,
+    clientMetaData: ClientMetaData.Validated
+  ) -> ErrorDispatchDetails? {
+    guard let requestedMode = requestObject.validatedResponseMode else { return nil }
+    let encryption = clientMetaData.responseEncryptionSpecification
+    // OpenID4VP 1.0 §8.3.1: if the Wallet cannot encrypt, it MAY send the error unencrypted as per §8.2
+    let responseMode: ResponseMode = if case .directPostJWT(let uri) = requestedMode, encryption == nil {
+      .directPost(responseURI: uri)
+    } else {
+      requestedMode
+    }
+    return ErrorDispatchDetails(
+      responseMode: responseMode,
+      nonce: requestObject.nonce,
+      state: requestObject.state,
+      clientId: clientId,
+      responseEncryptionSpecification: encryption
     )
   }
 }
