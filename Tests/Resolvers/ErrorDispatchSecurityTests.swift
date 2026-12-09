@@ -19,8 +19,8 @@ import JOSESwift
 
 @testable import OpenID4VP
 
-/// Tests for error dispatch security - ensuring that response_uri is not extracted
-/// from unverified JWTs for pre-authentication errors.
+/// Tests for error dispatch security - ensuring that response_uri is only extracted
+/// from unverified JWTs for pre-authentication errors with ErrorDispatchPolicy.allClients.
 final class ErrorDispatchSecurityTests: XCTestCase {
 
   var resolver: AuthorizationRequestResolver!
@@ -42,33 +42,52 @@ final class ErrorDispatchSecurityTests: XCTestCase {
 
   // MARK: - Pre-Authentication Error Dispatch Tests
 
-  /// JWT-secured requests should NOT return dispatch details before authentication
-  /// This prevents attackers from receiving error callbacks at attacker-controlled endpoints
-  func testPreAuthJwtSecuredRequest_ReturnsNilDispatchDetails() async {
-    // Create a JWT-secured request with response_uri in the payload
-    let jwtPayload = """
-    {
-      "client_id": "https://attacker.com",
-      "response_uri": "https://attacker.com/callback",
-      "response_mode": "direct_post",
-      "nonce": "test-nonce",
-      "state": "test-state"
-    }
-    """
-    let jwt = createUnsignedJWT(payload: jwtPayload)
-    let fetchedRequest = FetchedRequest.jwtSecured(
-      clientId: "https://attacker.com",
-      jwt: jwt
-    )
+  /// With ErrorDispatchPolicy.allClients, JWT-secured requests return dispatch details before authentication.
+  /// The response_uri is unverified, so the error response is sent unencrypted and carries no End-User data.
+  func testPreAuthJwtSecuredRequest_WithAllClients_ReturnsUnencryptedDispatchDetails() async {
+    let fetchedRequest = makeJwtSecuredRequest(responseMode: "direct_post")
 
-    // Call the function that extracts dispatch details before authentication
     let dispatchDetails = await resolver.optionalDispatchDetails(
       config: config,
       fetchedRequest: fetchedRequest
     )
 
-    // Should be nil - we don't want to send errors to unverified endpoints
-    XCTAssertNil(dispatchDetails, "JWT-secured requests should not return dispatch details before authentication")
+    guard case .directPost(let uri) = dispatchDetails?.responseMode else {
+      return XCTFail("Expected direct_post response mode, got \(String(describing: dispatchDetails?.responseMode))")
+    }
+    XCTAssertEqual(uri.absoluteString, "https://attacker.com/callback")
+    XCTAssertEqual(dispatchDetails?.state, "test-state")
+    XCTAssertEqual(dispatchDetails?.nonce, "test-nonce")
+    XCTAssertNil(dispatchDetails?.responseEncryptionSpecification)
+  }
+
+  /// direct_post.jwt falls back to direct_post, as the verifier's keys are not validated before authentication
+  func testPreAuthJwtSecuredRequest_WithAllClients_DirectPostJwtFallsBackToDirectPost() async {
+    let fetchedRequest = makeJwtSecuredRequest(responseMode: "direct_post.jwt")
+
+    let dispatchDetails = await resolver.optionalDispatchDetails(
+      config: config,
+      fetchedRequest: fetchedRequest
+    )
+
+    guard case .directPost(let uri) = dispatchDetails?.responseMode else {
+      return XCTFail("Expected direct_post response mode, got \(String(describing: dispatchDetails?.responseMode))")
+    }
+    XCTAssertEqual(uri.absoluteString, "https://attacker.com/callback")
+    XCTAssertNil(dispatchDetails?.responseEncryptionSpecification)
+  }
+
+  /// Without ErrorDispatchPolicy.allClients, the response_uri is never extracted from an unverified JWT,
+  /// even if the function is called outside of the policy gated catch blocks.
+  func testPreAuthJwtSecuredRequest_WithOnlyAuthenticatedClients_ReturnsNilDispatchDetails() async throws {
+    let fetchedRequest = makeJwtSecuredRequest(responseMode: "direct_post")
+
+    let dispatchDetails = await resolver.optionalDispatchDetails(
+      config: try createTestConfiguration(errorDispatchPolicy: .onlyAuthenticatedClients),
+      fetchedRequest: fetchedRequest
+    )
+
+    XCTAssertNil(dispatchDetails, "Unverified JWTs must not yield dispatch details without allClients")
   }
 
   /// Plain requests CAN return dispatch details before authentication
@@ -257,7 +276,22 @@ final class ErrorDispatchSecurityTests: XCTestCase {
     return "\(headerBase64).\(payloadBase64).fake_signature"
   }
 
-  private func createTestConfiguration() throws -> OpenId4VPConfiguration {
+  private func makeJwtSecuredRequest(responseMode: String) -> FetchedRequest {
+    let jwtPayload = """
+    {
+      "client_id": "https://attacker.com",
+      "response_uri": "https://attacker.com/callback",
+      "response_mode": "\(responseMode)",
+      "nonce": "test-nonce",
+      "state": "test-state"
+    }
+    """
+    return .jwtSecured(clientId: "https://attacker.com", jwt: createUnsignedJWT(payload: jwtPayload))
+  }
+
+  private func createTestConfiguration(
+    errorDispatchPolicy: ErrorDispatchPolicy = .allClients
+  ) throws -> OpenId4VPConfiguration {
     let privateKey = try KeyController.generateRSAPrivateKey()
     let publicKey = try KeyController.generateRSAPublicKey(from: privateKey)
 
@@ -283,7 +317,7 @@ final class ErrorDispatchSecurityTests: XCTestCase {
       vpFormatsSupported: ClaimFormat.default(),
       jarConfiguration: .noEncryptionOption,
       vpConfiguration: VPConfiguration.default(),
-      errorDispatchPolicy: .allClients,  // Use allClients to test the security fix
+      errorDispatchPolicy: errorDispatchPolicy,
       responseEncryptionConfiguration: .unsupported
     )
   }
