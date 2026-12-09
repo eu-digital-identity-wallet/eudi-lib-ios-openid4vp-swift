@@ -120,12 +120,10 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
           responseEncryptionConfiguration: walletConfiguration.responseEncryptionConfiguration
         )
       } catch {
+        // The verifier's encryption key is not validated, so the error goes out unencrypted (§8.3.1)
         return .invalidResolution(
           error: ValidationError.invalidClientMetadata,
-          dispatchDetails: optionalDispatchDetails(
-            config: walletConfiguration,
-            requestObject: authorizedRequest.requestObject
-          )
+          dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject)
         )
       }
     } else {
@@ -137,9 +135,24 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
     guard let validatedClientMetaData = validatedClientMetaData else {
       return .invalidResolution(
         error: ValidationError.invalidClientMetadata,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
+        dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject)
+      )
+    }
+
+    // From here on the client is authenticated and its metadata is validated, so its encryption key can be used
+    let encryption = validatedClientMetaData.responseEncryptionSpecification
+
+    // A redirect_uri next to direct_post MUST be answered with invalid_request.
+    // The response_uri comes from the authenticated request object. No encryption specification exists
+    // for the conflicting response mode, so the error is sent unencrypted (§8.3.1).
+    if let responseURI = authorizedRequest.requestObject.conflictingDirectPostResponseUri {
+      return .invalidResolution(
+        error: ValidationError.validationError("redirect_uri must not be present when response_mode is direct_post"),
+        dispatchDetails: ErrorDispatchDetails(
+          responseMode: .directPost(responseURI: responseURI),
+          nonce: authorizedRequest.requestObject.nonce,
+          state: authorizedRequest.requestObject.state,
+          clientId: authorizedRequest.client.id
         )
       )
     }
@@ -150,20 +163,14 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
     else {
       return .invalidResolution(
         error: ValidationError.missingResponseType,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
-        )
+        dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject, encryption: encryption)
       )
     }
 
     guard let nonce = authorizedRequest.requestObject.nonce else {
       return .invalidResolution(
         error: ValidationError.missingNonce,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
-        )
+        dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject, encryption: encryption)
       )
     }
 
@@ -181,21 +188,12 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
       // Pass through typed ValidationError unchanged
       return .invalidResolution(
         error: validationError,
-        dispatchDetails: optionalDispatchDetails(
-          config: walletConfiguration,
-          requestObject: authorizedRequest.requestObject
-        )
+        dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject, encryption: encryption)
       )
     } catch {
       return .invalidResolution(
         error: (error as? AuthorizationRequestError) ?? ValidationError.validationError(error.localizedDescription),
-        dispatchDetails: ErrorDispatchDetails(
-          responseMode: responseMode,
-          nonce: authorizedRequest.requestObject.nonce,
-          state: authorizedRequest.requestObject.state,
-          clientId: authorizedRequest.client.id,
-          responseEncryptionSpecification: validatedClientMetaData.responseEncryptionSpecification
-        )
+        dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject, encryption: encryption)
       )
     }
 
@@ -367,9 +365,10 @@ internal extension AuthorizationRequestResolver {
 
   /**
    * Creates an invalid resolution for errors that manifested while trying to authenticate a Client.
-   * For security, this only extracts dispatch details from plain requests.
-   * JWT-secured requests should not have their response_uri extracted before signature verification,
-   * as this could allow attackers to receive error callbacks at attacker-controlled endpoints.
+   * Plain requests carry their response_uri unsigned, so it is extracted as is.
+   * JWT-secured requests are not verified yet: their response_uri may be attacker-controlled.
+   * It is only used with ErrorDispatchPolicy.allClients, and the error response is sent unencrypted
+   * (OpenID4VP 1.0 §8.3.1), as the verifier's encryption key is not validated at this point.
    */
   func optionalDispatchDetails(
     config: OpenId4VPConfiguration,
@@ -377,43 +376,54 @@ internal extension AuthorizationRequestResolver {
   ) -> ErrorDispatchDetails? {
     switch fetchedRequest {
     case .plain(let requestObject):
-      return optionalDispatchDetails(
-        config: config,
-        requestObject: requestObject
-      )
-    case .jwtSecured:
-      // Do not extract response_uri from unverified JWT - this would allow
-      // attackers to receive error callbacks at endpoints they control
-      return nil
-    }
-  }
-
-  func optionalDispatchDetails(
-    config: OpenId4VPConfiguration,
-    requestObject: UnvalidatedRequestObject
-  ) -> ErrorDispatchDetails? {
-    guard let responseMode = requestObject.validatedResponseMode else {
-      return nil
-    }
-
-    return if !responseMode.isJarm() {
-      ErrorDispatchDetails(
+      return optionalDispatchDetails(requestObject: requestObject)
+    case .jwtSecured(_, let jwt):
+      // Defensive: callers already gate on allClients, never extract from an unverified JWT otherwise
+      guard case .allClients = config.errorDispatchPolicy else { return nil }
+      guard
+        let requestObject = JWTDecoder.decodeJWT(jwt),
+        let requestedMode = requestObject.validatedResponseMode
+      else { return nil }
+      // The verifier's encryption key is not validated here; OpenID4VP 1.0 §8.3.1 allows an unencrypted error response
+      let responseMode: ResponseMode = if case .directPostJWT(let uri) = requestedMode {
+        .directPost(responseURI: uri)
+      } else {
+        requestedMode
+      }
+      return ErrorDispatchDetails(
         responseMode: responseMode,
         nonce: requestObject.nonce,
         state: requestObject.state,
-        clientId: requestObject.clientId.flatMap { id in
-          let verifierId = VerifierId.parse(clientId: id)
-          switch verifierId {
-          case .success(let verifierId):
-            return verifierId
-          case .failure:
-            return nil
-          }
-        }
+        clientId: requestObject.clientId.flatMap { try? VerifierId.parse(clientId: $0).get() }
       )
-    } else {
-      nil
     }
+  }
+
+  /// Dispatch details taken from the request object.
+  /// Pass `encryption` only when it comes from validated client metadata. Without it a direct_post.jwt
+  /// error is sent unencrypted, which OpenID4VP 1.0 §8.3.1 allows when the Wallet cannot encrypt.
+  ///
+  /// - Important: The request object's response_uri is trusted as is. Only call this when the client is
+  ///   authenticated, or for a plain (unsigned) request under `ErrorDispatchPolicy.allClients`.
+  ///   Never pass a request object decoded from an unverified JWT.
+  func optionalDispatchDetails(
+    requestObject: UnvalidatedRequestObject,
+    encryption: ResponseEncryptionSpecification? = nil
+  ) -> ErrorDispatchDetails? {
+    guard let requestedMode = requestObject.validatedResponseMode else { return nil }
+    let responseMode: ResponseMode = if case .directPostJWT(let uri) = requestedMode, encryption == nil {
+      .directPost(responseURI: uri)
+    } else {
+      requestedMode
+    }
+
+    return ErrorDispatchDetails(
+      responseMode: responseMode,
+      nonce: requestObject.nonce,
+      state: requestObject.state,
+      clientId: requestObject.clientId.flatMap { try? VerifierId.parse(clientId: $0).get() },
+      responseEncryptionSpecification: encryption
+    )
   }
 
   func optionalDispatchDetails(
