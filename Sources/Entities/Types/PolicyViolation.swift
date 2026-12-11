@@ -21,10 +21,20 @@ import Foundation
 /// is returned inside `Authorization`, not by the violation itself.
 public struct PolicyViolation: Sendable, Equatable {
   public let violation: String
+  public let underlyingError: (any Error)?
 
-  public init(_ violation: String) {
+  public init(_ violation: String, underlyingError: Error? = nil) {
     precondition(!violation.isEmpty, "violation must not be empty")
     self.violation = violation
+    self.underlyingError = underlyingError
+  }
+
+  public static func == (lhs: PolicyViolation, rhs: PolicyViolation) -> Bool {
+    let lhsError = lhs.underlyingError as? NSError
+    let rhsError = rhs.underlyingError as? NSError
+    return lhs.violation == rhs.violation
+      && lhsError?.domain == rhsError?.domain
+      && lhsError?.code == rhsError?.code
   }
 }
 
