@@ -220,4 +220,17 @@ internal extension UnvalidatedRequestObject {
       return nil
     }
   }
+
+  /// The response_uri of a direct_post or direct_post.jwt request that also carries a redirect_uri.
+  /// OpenID4VP 1.0 §8.2 requires an invalid_request error for this case.
+  var conflictingDirectPostResponseUri: URL? {
+    guard
+      responseMode == "direct_post" || responseMode == "direct_post.jwt",
+      redirectUri != nil,
+      let responseUri,
+      let url = URL(string: responseUri),
+      url.scheme?.lowercased() == "https"
+    else { return nil }
+    return url
+  }
 }
