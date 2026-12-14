@@ -148,7 +148,7 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
     // for the conflicting response mode, so the error is sent unencrypted (§8.3.1).
     if let responseURI = authorizedRequest.requestObject.conflictingDirectPostResponseUri {
       return .invalidResolution(
-        error: ValidationError.validationError("redirect_uri must not be present when response_mode is direct_post"),
+        error: ValidationError.invalidRequest,
         dispatchDetails: ErrorDispatchDetails(
           responseMode: .directPost(responseURI: responseURI),
           nonce: authorizedRequest.requestObject.nonce,
