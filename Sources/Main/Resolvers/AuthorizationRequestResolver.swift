@@ -120,7 +120,6 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
           responseEncryptionConfiguration: walletConfiguration.responseEncryptionConfiguration
         )
       } catch {
-        // The verifier's encryption key is not validated, so the error goes out unencrypted (§8.3.1)
         return .invalidResolution(
           error: ValidationError.invalidClientMetadata,
           dispatchDetails: optionalDispatchDetails(requestObject: authorizedRequest.requestObject)
@@ -139,7 +138,9 @@ public actor AuthorizationRequestResolver: AuthorizationRequestResolving {
       )
     }
 
-    // From here on the client is authenticated and its metadata is validated, so its encryption key can be used
+    // From here on the client is authenticated and its metadata is validated so in case
+    // it requires a direct_post.jwt for feedback the encryption key should be available.
+    // Otherwise it's nil and direct_post will be used
     let encryption = validatedClientMetaData.responseEncryptionSpecification
 
     // A redirect_uri next to direct_post MUST be answered with invalid_request.
