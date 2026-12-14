@@ -401,10 +401,8 @@ internal extension AuthorizationRequestResolver {
   }
 
   /// Dispatch details taken from the request object.
-  /// Pass `encryption` only when it comes from validated client metadata. Without it a direct_post.jwt
-  /// error is sent unencrypted, which OpenID4VP 1.0 §8.3.1 allows when the Wallet cannot encrypt.
-  ///
-  /// - Important: The request object's response_uri is trusted as is. Only call this when the client is
+  /// Passes `encryption`if the requested response mode indicates and encryption is available as a parameter.
+  /// **Important:** The request object's response_uri is trusted as is. Only call this when the client is
   ///   authenticated, or for a plain (unsigned) request under `ErrorDispatchPolicy.allClients`.
   ///   Never pass a request object decoded from an unverified JWT.
   func optionalDispatchDetails(
