@@ -76,7 +76,8 @@ public protocol Posting: Sendable {
 }
 
 public struct Poster: Posting {
-  
+
+  static let networkErrorStatusCodes: Set<Int> = [408, 429, 504]
   public var session: Networking
   
   /**
@@ -118,10 +119,12 @@ public struct Poster: Posting {
   public func check(key: String, request: URLRequest) async -> Result<(String, Bool), PostError> {
     do {
       let (data, response) = try await session.data(for: request)
-      let success = (response as? HTTPURLResponse)?
-        .statusCode
-        .isWithinRange(200...299) ?? false
-      
+      let statusCode = (response as? HTTPURLResponse)?.statusCode
+      if let statusCode, Self.networkErrorStatusCodes.contains(statusCode) {
+        return .failure(.invalidStatusCode(request.url, statusCode, data))
+      }
+      let success = statusCode?.isWithinRange(200...299) ?? false
+
       let description = success
       ? descriptionForKey(key, in: data)
       : errorDescription(in: data)
