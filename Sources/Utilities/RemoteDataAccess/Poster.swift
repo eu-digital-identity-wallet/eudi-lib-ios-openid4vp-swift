@@ -77,7 +77,13 @@ public protocol Posting: Sendable {
 
 public struct Poster: Posting {
 
-  static let networkErrorStatusCodes: Set<Int> = [408, 429, 504]
+  // A 503 must fail the post: a redirect_uri in its body is not an acceptance (WD-5760).
+  static let networkErrorStatusCodes: Set<Int> = [
+    HTTPStatusCode.requestTimeout,
+    HTTPStatusCode.tooManyRequests,
+    HTTPStatusCode.serviceUnavailable,
+    HTTPStatusCode.gatewayTimeout
+  ]
   public var session: Networking
   
   /**
@@ -115,6 +121,7 @@ public struct Poster: Posting {
    - request: The URLRequest to be used for the POST request.
    
    - Returns: A Result type with a success boolean (based on status code) or an error.
+     408, 429, 503 and 504 fail with `invalidStatusCode`, so a caller can tell them from a verifier rejection.
    */
   public func check(key: String, request: URLRequest) async -> Result<(String, Bool), PostError> {
     do {
